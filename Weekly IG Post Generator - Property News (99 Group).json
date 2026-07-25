@@ -1,0 +1,620 @@
+{
+  "name": "Weekly IG Post Generator - Property News (99 Group)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "triggerAtDay": [
+                1
+              ],
+              "triggerAtHour": 8
+            }
+          ]
+        }
+      },
+      "id": "trigger-cron",
+      "name": "Every Monday 08:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -1408,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://news.google.com/rss/search?q=properti+indonesia+OR+%22real+estate%22+jakarta+when:7d&hl=id-ID&gl=ID&ceid=ID:id",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      },
+      "id": "fetch-rss-1",
+      "name": "Fetch News - Google News RSS",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -1184,
+        -128
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://www.99.co/id/panduan/feed",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      },
+      "id": "fetch-rss-2",
+      "name": "Fetch News - 99.co Blog RSS",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -1184,
+        64
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://www.bing.com/news/search?q=Indonesia+property+market+KPR&format=rss",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      },
+      "id": "fetch-rss-3",
+      "name": "Fetch News - Backup RSS (Bing)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -1184,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse all 3 RSS feeds, merge, dedupe by title similarity, keep items from last 7 days\nconst { XMLParser } = require('fast-xml-parser');\nconst parser = new XMLParser({ ignoreAttributes: false });\nconst all = [];\n\nfor (const item of items) {\n  try {\n    const xml = parser.parse(item.json.data);\n    const channel = xml.rss?.channel;\n    if (!channel) continue;\n    const entries = Array.isArray(channel.item) ? channel.item : [channel.item];\n    for (const e of entries) {\n      if (!e) continue;\n      all.push({\n        title: e.title,\n        link: e.link,\n        pubDate: e.pubDate,\n        source: e.source?.['#text'] || 'Google News',\n        snippet: (e.description || '').replace(/<[^>]+>/g, '').slice(0, 500)\n      });\n    }\n  } catch (err) { /* skip malformed feed */ }\n}\n\n// dedupe by normalized title\nconst seen = new Set();\nconst deduped = all.filter(a => {\n  const key = a.title.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 40);\n  if (seen.has(key)) return false;\n  seen.add(key);\n  return true;\n});\n\n// keep last 7 days only\nconst cutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;\nconst recent = deduped.filter(a => {\n  const t = new Date(a.pubDate).getTime();\n  return isNaN(t) || t >= cutoff;\n});\n\nreturn recent.slice(0, 15).map(a => ({ json: a }));"
+      },
+      "id": "code-merge-dedupe",
+      "name": "Merge, Parse & Dedupe RSS",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -944,
+        64
+      ]
+    },
+    {
+      "parameters": {
+        "fieldsToAggregate": {
+          "fieldToAggregate": [
+            {}
+          ]
+        },
+        "options": {}
+      },
+      "id": "aggregate-articles",
+      "name": "Aggregate Into Single Batch",
+      "type": "n8n-nodes-base.aggregate",
+      "typeVersion": 1,
+      "position": [
+        -720,
+        64
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "anthropicApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "anthropic-version",
+              "value": "2023-06-01"
+            },
+            {
+              "name": "content-type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {\n  \"model\": \"claude-sonnet-4-6\",\n  \"max_tokens\": 2000,\n  \"system\": \"You are the social media analyst for 99.co / 99 Group Indonesia. You turn a batch of raw property-news headlines and snippets into exactly 3 Instagram post specs for the brand account. Every post must be grounded ONLY in facts present in the supplied articles -- never invent numbers. Output ONLY valid JSON, no prose, no markdown fences, matching this schema: {\\\"posts\\\": [{\\\"tag\\\": string (2-3 word category e.g. 'Market Pulse'), \\\"headline\\\": string (max 12 words, punchy), \\\"stat_big\\\": string (a short standout number/figure from the article, e.g. '-25.7%'), \\\"stat_label\\\": string (max 10 words explaining the stat), \\\"subtext\\\": string (2-3 sentences, max 45 words, plain-language explainer), \\\"source\\\": string (publication name), \\\"caption\\\": string (120-180 word IG caption, conversational tone, includes 1 engagement question, ends with 6-8 relevant Bahasa+English hashtags mixing #PropertiIndonesia style tags with #99coInsights)}]}. Prioritize the 3 most relevant, recent, and distinct stories (avoid picking 3 versions of the same story). Write captions in a mix of Indonesian and English matching how 99.co's own social audience talks -- professional but warm, never clickbait, never guaranteeing returns.\",\n  \"messages\": [\n    { \"role\": \"user\", \"content\": \"Here are this week's raw property news items (title / source / date / snippet), as JSON:\\n\\n\" + JSON.stringify($json.data || $json) + \"\\n\\nGenerate the 3 Instagram post specs now.\" }\n  ]\n} }}",
+        "options": {}
+      },
+      "id": "claude-generate",
+      "name": "Claude - Analyze & Draft 3 Posts",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -496,
+        64
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Claude returns { content: [{ type: 'text', text: '<json>' }], ... }\nconst raw = items[0].json.content[0].text;\nconst clean = raw.replace(/```json|```/g, '').trim();\nconst parsed = JSON.parse(clean);\nreturn parsed.posts.map(p => ({ json: p }));"
+      },
+      "id": "code-parse-claude",
+      "name": "Parse Claude JSON -> 3 items",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -288,
+        64
+      ]
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "id": "split-batches",
+      "name": "Loop Over 3 Posts",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        -64,
+        64
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.bannerbear.com/v2/images",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "bannerbearApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {\n  \"template\": \"tmpl_99co_ig_market_update\",\n  \"modifications\": [\n    { \"name\": \"tag_pill\", \"text\": $json.tag },\n    { \"name\": \"headline\", \"text\": $json.headline },\n    { \"name\": \"stat_big\", \"text\": $json.stat_big },\n    { \"name\": \"stat_label\", \"text\": $json.stat_label },\n    { \"name\": \"subtext\", \"text\": $json.subtext },\n    { \"name\": \"source_line\", \"text\": \"Source: \" + $json.source }\n  ],\n  \"webhook_url\": \"\"\n} }}",
+        "options": {}
+      },
+      "id": "bannerbear-render",
+      "name": "Render Branded Image (Bannerbear)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        160,
+        64
+      ]
+    },
+    {
+      "parameters": {
+        "amount": 8
+      },
+      "id": "wait-render",
+      "name": "Wait For Render",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        384,
+        64
+      ],
+      "webhookId": "f708c839-e13a-4e9b-b25b-381e22748d1f"
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "#social-media-approvals"
+        },
+        "text": "=📝 *New auto-generated IG post ready for review*\n\n*Headline:* {{$json.headline}}\n*Caption preview:* {{$json.caption.slice(0,180)}}...\n\nImage: {{$json.image_url}}\n\nReply ✅ to approve & publish, or ✏️ to edit before Friday's posting window.",
+        "otherOptions": {}
+      },
+      "id": "slack-approval",
+      "name": "Send for Human Approval (Slack)",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        608,
+        64
+      ],
+      "webhookId": "5a301d59-b727-40b5-837c-ef5cdfb3d0e2"
+    },
+    {
+      "parameters": {
+        "resume": "webhook",
+        "options": {}
+      },
+      "id": "wait-approval",
+      "name": "Wait For Approval Click",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        832,
+        64
+      ],
+      "webhookId": "57c1302b-ba9e-4333-af0b-9809b5f29c46"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "leftValue": "={{$json.approved}}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "if-approved",
+      "name": "Approved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1040,
+        64
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://graph.facebook.com/v20.0/{{$env.IG_BUSINESS_ACCOUNT_ID}}/media",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "facebookGraphApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { \"image_url\": $json.image_url, \"caption\": $json.caption } }}",
+        "options": {}
+      },
+      "id": "ig-create-container",
+      "name": "IG - Create Media Container",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1264,
+        -64
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://graph.facebook.com/v20.0/{{$env.IG_BUSINESS_ACCOUNT_ID}}/media_publish",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "facebookGraphApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { \"creation_id\": $json.id } }}",
+        "options": {}
+      },
+      "id": "ig-publish",
+      "name": "IG - Publish Post",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1488,
+        -64
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{$env.CONTENT_LOG_SHEET_ID}}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Post Log"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "date_published": "={{$now}}",
+            "headline": "={{$json.headline}}",
+            "source": "={{$json.source}}",
+            "ig_post_id": "={{$json.id}}"
+          },
+          "schema": [
+            {
+              "id": "date_published",
+              "displayName": "date_published",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "headline",
+              "displayName": "headline",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "source",
+              "displayName": "source",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "ig_post_id",
+              "displayName": "ig_post_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "log-sheet",
+      "name": "Log to Google Sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1712,
+        -64
+      ]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "#social-media-approvals"
+        },
+        "text": "=❌ Post \"{{$json.headline}}\" was not approved and was skipped this cycle. It stays in the draft log for manual reuse next week.",
+        "otherOptions": {}
+      },
+      "id": "slack-rejected",
+      "name": "Notify - Skipped",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        1264,
+        192
+      ],
+      "webhookId": "d97bee29-1556-444a-9c77-0d50bb95d63e"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Every Monday 08:00": {
+      "main": [
+        [
+          {
+            "node": "Fetch News - Google News RSS",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Fetch News - 99.co Blog RSS",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Fetch News - Backup RSS (Bing)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch News - Google News RSS": {
+      "main": [
+        [
+          {
+            "node": "Merge, Parse & Dedupe RSS",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch News - 99.co Blog RSS": {
+      "main": [
+        [
+          {
+            "node": "Merge, Parse & Dedupe RSS",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch News - Backup RSS (Bing)": {
+      "main": [
+        [
+          {
+            "node": "Merge, Parse & Dedupe RSS",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge, Parse & Dedupe RSS": {
+      "main": [
+        [
+          {
+            "node": "Aggregate Into Single Batch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aggregate Into Single Batch": {
+      "main": [
+        [
+          {
+            "node": "Claude - Analyze & Draft 3 Posts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claude - Analyze & Draft 3 Posts": {
+      "main": [
+        [
+          {
+            "node": "Parse Claude JSON -> 3 items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Claude JSON -> 3 items": {
+      "main": [
+        [
+          {
+            "node": "Loop Over 3 Posts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Over 3 Posts": {
+      "main": [
+        [
+          {
+            "node": "Render Branded Image (Bannerbear)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Render Branded Image (Bannerbear)": {
+      "main": [
+        [
+          {
+            "node": "Wait For Render",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait For Render": {
+      "main": [
+        [
+          {
+            "node": "Send for Human Approval (Slack)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send for Human Approval (Slack)": {
+      "main": [
+        [
+          {
+            "node": "Wait For Approval Click",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait For Approval Click": {
+      "main": [
+        [
+          {
+            "node": "Approved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Approved?": {
+      "main": [
+        [
+          {
+            "node": "IG - Create Media Container",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Notify - Skipped",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IG - Create Media Container": {
+      "main": [
+        [
+          {
+            "node": "IG - Publish Post",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IG - Publish Post": {
+      "main": [
+        [
+          {
+            "node": "Log to Google Sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "26bfe3f2-f250-433b-a9c2-a9fd95065e0e",
+  "meta": {
+    "instanceId": "3ff78d224ea352677646d63e64a892ef0be5edda7b9dfea53a9fe513f408fdb6"
+  },
+  "nodeGroups": [],
+  "id": "HREEMjCsy4SjjDgu",
+  "tags": []
+}
